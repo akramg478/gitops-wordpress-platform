@@ -1,0 +1,21 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: wordpress-platform
+  namespace: argocd
+spec:
+  # default, not wordpress-platform: this object is applied before that project exists.
+  project: default
+  source:
+    repoURL: https://github.com/akramg478/gitops-wordpress-platform
+    targetRevision: main
+    path: deploy/platform/argocd
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - ServerSideApply=true

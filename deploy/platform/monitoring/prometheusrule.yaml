@@ -1,0 +1,46 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: wordpress-platform
+  labels:
+    app.kubernetes.io/name: wordpress-platform
+    app.kubernetes.io/part-of: gitops-wordpress-platform
+spec:
+  groups:
+    - name: wordpress-platform
+      rules:
+        - alert: WordPressProbeFailing
+          expr: probe_success{job="wordpress"} == 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: WordPress probe {{ $labels.instance }} is failing
+        - alert: WordPressDeploymentUnavailable
+          expr: kube_deployment_status_replicas_unavailable{namespace=~"staging|production", deployment="wordpress"} > 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: WordPress deployment in {{ $labels.namespace }} has unavailable replicas
+        - alert: MySQLExporterDown
+          expr: up{job="mysql"} == 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: MySQL exporter in {{ $labels.namespace }} is down
+        - alert: PersistentVolumeAlmostFull
+          expr: (kubelet_volume_stats_used_bytes{namespace=~"staging|production"} / kubelet_volume_stats_capacity_bytes{namespace=~"staging|production"}) > 0.8
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: PVC {{ $labels.persistentvolumeclaim }} in {{ $labels.namespace }} is over 80 percent full
+        - alert: ArgoCDApplicationDegraded
+          expr: argocd_app_info{health_status="Degraded"} == 1
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: Argo CD application {{ $labels.name }} is Degraded

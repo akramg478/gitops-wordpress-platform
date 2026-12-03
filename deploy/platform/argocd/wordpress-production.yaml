@@ -1,0 +1,22 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: wordpress-production
+  labels:
+    app.kubernetes.io/part-of: gitops-wordpress-platform
+spec:
+  project: wordpress-platform
+  source:
+    repoURL: https://github.com/akramg478/gitops-wordpress-platform
+    targetRevision: main
+    path: deploy/apps/overlays/production
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: production
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

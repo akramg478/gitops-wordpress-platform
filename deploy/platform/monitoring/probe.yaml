@@ -1,0 +1,21 @@
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: wordpress
+  labels:
+    app.kubernetes.io/name: wordpress
+    app.kubernetes.io/part-of: gitops-wordpress-platform
+spec:
+  jobName: wordpress
+  interval: 30s
+  module: http_2xx
+  prober:
+    url: blackbox-exporter.monitoring.svc:9115
+    path: /probe
+  targets:
+    staticConfig:
+      labels:
+        app: wordpress
+      static:
+        - http://wordpress.staging.svc.cluster.local:8080/
+        - http://wordpress.production.svc.cluster.local:8080/
