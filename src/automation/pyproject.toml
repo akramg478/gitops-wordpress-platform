@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gitops-wp"
+version = "0.1.0"
+description = "Backup, restore, and image-tag helpers for the WordPress platform."
+requires-python = ">=3.12"
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+  "pytest==9.2.0",
+  "ruff==0.17.6",
+  "yamllint==1.38.0",
+]
+
+[project.scripts]
+gitops-wp = "gitops_wp.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["gitops_wp*"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["gitops_wp", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["gitops_wp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

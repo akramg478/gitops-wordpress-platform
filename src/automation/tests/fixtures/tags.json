@@ -1,0 +1,13 @@
+{
+  "token": "anonymous-token",
+  "tags": [
+    "latest",
+    "main",
+    "staging",
+    "sha-abc123def456",
+    "sha-abc123def456",
+    "sha-ZZZZZZZZZZZZ",
+    "sha-abc",
+    "sha-0123456789ab"
+  ]
+}
