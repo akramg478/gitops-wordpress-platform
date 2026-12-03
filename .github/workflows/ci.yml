@@ -1,0 +1,306 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - staging
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  gitleaks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: install gitleaks
+        run: |
+          set -euo pipefail
+          curl -sSfL -o /tmp/gitleaks.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  /tmp/gitleaks.tar.gz" | sha256sum -c
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp
+          sudo install -m 0755 /tmp/gitleaks /usr/local/bin/gitleaks
+      - name: secret scan
+        run: gitleaks detect --source . --redact --exit-code 1
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: install lint tools
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check ruff==0.17.6 yamllint==1.38.0
+          curl -sSfL -o /tmp/hadolint https://github.com/hadolint/hadolint/releases/download/v2.15.1/hadolint-Linux-x86_64
+          sudo install -m 0755 /tmp/hadolint /usr/local/bin/hadolint
+          curl -sSfL -o /tmp/shellcheck.tar.xz https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz
+          tar -xJf /tmp/shellcheck.tar.xz -C /tmp
+          sudo install -m 0755 /tmp/shellcheck-v0.12.0/shellcheck /usr/local/bin/shellcheck
+      - name: lint
+        run: make lint
+
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: test
+        run: |
+          python -m pip install --disable-pip-version-check pytest==9.2.0
+          make test
+
+  manifests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: install kustomize and kubeconform
+        run: |
+          set -euo pipefail
+          curl -sSfL -o /tmp/kustomize.tar.gz https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv5.8.3/kustomize_v5.8.3_linux_amd64.tar.gz
+          tar -xzf /tmp/kustomize.tar.gz -C /tmp
+          sudo install -m 0755 /tmp/kustomize /usr/local/bin/kustomize
+          curl -sSfL -o /tmp/kubeconform.tar.gz https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz
+          tar -xzf /tmp/kubeconform.tar.gz -C /tmp
+          sudo install -m 0755 /tmp/kubeconform /usr/local/bin/kubeconform
+      - name: render
+        run: make render
+      - name: kubeconform
+        run: |
+          set -euo pipefail
+          schema='https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+          for path in deploy/apps/overlays/staging deploy/apps/overlays/production deploy/platform/argocd deploy/platform/monitoring; do
+            kustomize build "$path" | kubeconform -kubernetes-version 1.31.0 -summary -schema-location default -schema-location "$schema"
+          done
+      - name: reject secrets in rendered manifests
+        run: |
+          set -euo pipefail
+          for overlay in staging production; do
+            kustomize build "deploy/apps/overlays/${overlay}" > "/tmp/${overlay}.yaml"
+            if grep -nE 'password:|MYSQL_ROOT_PASSWORD:' "/tmp/${overlay}.yaml"; then
+              echo "rendered ${overlay} contains a secret-shaped line" >&2
+              exit 1
+            fi
+          done
+
+  trivy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          version: v0.77.0
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+          ignore-unfixed: "false"
+
+  dependency-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+
+  image:
+    needs: [gitleaks, lint, python, manifests, trivy]
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/staging')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    outputs:
+      built: ${{ steps.gate.outputs.built }}
+      short: ${{ steps.gate.outputs.short }}
+      wordpress_digest: ${{ steps.wp.outputs.digest }}
+      tools_digest: ${{ steps.tools.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: gate
+        name: skip tag-pin commits
+        run: |
+          set -euo pipefail
+          short="$(git rev-parse HEAD | cut -c1-12)"
+          echo "short=${short}" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event.before }}" = "0000000000000000000000000000000000000000" ]; then
+            echo "built=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git cat-file -e "${{ github.event.before }}^{commit}" 2>/dev/null; then
+            base="${{ github.event.before }}"
+          else
+            base="HEAD~1"
+          fi
+          changed="$(git diff --name-only "$base" HEAD)"
+          printf '%s\n' "$changed"
+          if printf '%s\n' "$changed" | grep -Eq '^(src/theme/|src/automation/|images/|\.github/workflows/)'; then
+            echo "built=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "built=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: steps.gate.outputs.built == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: build wordpress
+        if: steps.gate.outputs.built == 'true'
+        run: |
+          docker build \
+            --file images/wordpress/Dockerfile \
+            --tag "ghcr.io/akramg478/gitops-wordpress-platform:sha-${{ steps.gate.outputs.short }}" \
+            .
+
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        if: steps.gate.outputs.built == 'true'
+        with:
+          scan-type: image
+          image-ref: ghcr.io/akramg478/gitops-wordpress-platform:sha-${{ steps.gate.outputs.short }}
+          version: v0.77.0
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+          ignore-unfixed: "false"
+
+      - name: build tools
+        if: steps.gate.outputs.built == 'true'
+        run: |
+          docker build \
+            --file images/tools/Dockerfile \
+            --tag "ghcr.io/akramg478/gitops-wordpress-platform-tools:sha-${{ steps.gate.outputs.short }}" \
+            .
+
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        if: steps.gate.outputs.built == 'true'
+        with:
+          scan-type: image
+          image-ref: ghcr.io/akramg478/gitops-wordpress-platform-tools:sha-${{ steps.gate.outputs.short }}
+          version: v0.77.0
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+          ignore-unfixed: "false"
+
+      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        if: steps.gate.outputs.built == 'true'
+        with:
+          image: ghcr.io/akramg478/gitops-wordpress-platform:sha-${{ steps.gate.outputs.short }}
+          format: spdx-json
+          output-file: wordpress.spdx.json
+          upload-artifact: false
+          registry-username: ${{ github.actor }}
+          registry-password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        if: steps.gate.outputs.built == 'true'
+        with:
+          image: ghcr.io/akramg478/gitops-wordpress-platform-tools:sha-${{ steps.gate.outputs.short }}
+          format: spdx-json
+          output-file: tools.spdx.json
+          upload-artifact: false
+          registry-username: ${{ github.actor }}
+          registry-password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: wp
+        name: push wordpress
+        if: steps.gate.outputs.built == 'true'
+        run: |
+          set -euo pipefail
+          image="ghcr.io/akramg478/gitops-wordpress-platform"
+          tag="sha-${{ steps.gate.outputs.short }}"
+          docker tag "${image}:${tag}" "${image}:${GITHUB_REF_NAME}"
+          docker push "${image}:${tag}"
+          docker push "${image}:${GITHUB_REF_NAME}"
+          digest="$(docker inspect --format '{{index .RepoDigests 0}}' "${image}:${tag}")"
+          echo "digest=${digest#*@}" >> "$GITHUB_OUTPUT"
+
+      - id: tools
+        name: push tools
+        if: steps.gate.outputs.built == 'true'
+        run: |
+          set -euo pipefail
+          image="ghcr.io/akramg478/gitops-wordpress-platform-tools"
+          tag="sha-${{ steps.gate.outputs.short }}"
+          docker tag "${image}:${tag}" "${image}:${GITHUB_REF_NAME}"
+          docker push "${image}:${tag}"
+          docker push "${image}:${GITHUB_REF_NAME}"
+          digest="$(docker inspect --format '{{index .RepoDigests 0}}' "${image}:${tag}")"
+          echo "digest=${digest#*@}" >> "$GITHUB_OUTPUT"
+
+      # Attest and sign need the digest to exist in GHCR, so this follows the push.
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        if: steps.gate.outputs.built == 'true'
+        with:
+          cosign-release: v3.1.6
+
+      - name: attest and sign
+        if: steps.gate.outputs.built == 'true'
+        env:
+          WP: ghcr.io/akramg478/gitops-wordpress-platform@${{ steps.wp.outputs.digest }}
+          TOOLS: ghcr.io/akramg478/gitops-wordpress-platform-tools@${{ steps.tools.outputs.digest }}
+        run: |
+          set -euo pipefail
+          cosign attest --yes --predicate wordpress.spdx.json --type spdxjson "$WP"
+          cosign sign --yes "$WP"
+          cosign attest --yes --predicate tools.spdx.json --type spdxjson "$TOOLS"
+          cosign sign --yes "$TOOLS"
+
+  pin:
+    needs: image
+    if: needs.image.outputs.built == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: commit overlay pin
+        env:
+          SHORT: ${{ needs.image.outputs.short }}
+          WP_DIGEST: ${{ needs.image.outputs.wordpress_digest }}
+          TOOLS_DIGEST: ${{ needs.image.outputs.tools_digest }}
+        run: |
+          set -euo pipefail
+          branch="${GITHUB_REF_NAME}"
+          if [ "$branch" = "main" ]; then
+            overlay="deploy/apps/overlays/production"
+            envname="production"
+          else
+            overlay="deploy/apps/overlays/staging"
+            envname="staging"
+          fi
+          tag="sha-${SHORT}"
+          git fetch origin "$branch"
+          if git log -1 --format=%s "origin/${branch}" | grep -qx "deploy(${envname}): pin wordpress to ${tag}"; then
+            echo "origin/${branch} already pins ${tag}"
+            exit 0
+          fi
+          git checkout --detach "${GITHUB_SHA}"
+          PYTHONPATH=src/automation python -m gitops_wp.pin "$overlay" "$tag" "$WP_DIGEST" "$TOOLS_DIGEST"
+          git add "${overlay}/kustomization.yaml" "${overlay}/digest-patch.yaml"
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "deploy(${envname}): pin wordpress to ${tag}"
+          git push origin "HEAD:${branch}"

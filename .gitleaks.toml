@@ -1,0 +1,10 @@
+title = "gitops-wordpress-platform"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Example secret keys are placeholders and are not applied"
+paths = [
+  '''secret\.example\.yaml''',
+]
