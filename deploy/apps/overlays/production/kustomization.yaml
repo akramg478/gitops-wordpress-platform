@@ -1,0 +1,19 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: production
+resources:
+  - ../../base/wordpress
+  - ../../base/mysql
+  - namespace.yaml
+  - pdb.yaml
+patches:
+  - path: digest-patch.yaml
+  - path: storage.yaml
+  - path: ingress-host.yaml
+  - path: replicas.yaml
+  - path: backup-schedule.yaml
+images:
+  - name: ghcr.io/akramg478/gitops-wordpress-platform
+    newTag: sha-bootstrap
+  - name: ghcr.io/akramg478/gitops-wordpress-platform-tools
+    newTag: sha-bootstrap

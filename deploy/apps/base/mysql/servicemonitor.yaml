@@ -1,0 +1,15 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: mysql
+  labels:
+    app.kubernetes.io/name: mysql
+    app.kubernetes.io/part-of: gitops-wordpress-platform
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mysql
+  jobLabel: app.kubernetes.io/name
+  endpoints:
+    - port: metrics
+      interval: 30s

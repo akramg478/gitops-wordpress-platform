@@ -1,0 +1,21 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: wordpress
+spec:
+  template:
+    metadata:
+      annotations:
+        gitops-wordpress-platform/image-digest: unset
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: wordpress-backup
+spec:
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          annotations:
+            gitops-wordpress-platform/tools-image-digest: unset
